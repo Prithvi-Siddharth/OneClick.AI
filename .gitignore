@@ -54,3 +54,7 @@ backend/experiments/
 *.bak
 
 CLAUDE.md
+
+.venv/
+*.db
+.pytest_cache/

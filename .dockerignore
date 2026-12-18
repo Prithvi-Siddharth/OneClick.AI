@@ -39,3 +39,5 @@ task.md
 walkthrough.md
 backend/sql_app.db
 backend/tidb.db
+
+*.db
