@@ -143,7 +143,7 @@ def login_user(
         key="access_token",
         value=access_token,
         httponly=True,
-        secure=False,   # set True in production (HTTPS)
+        secure=os.getenv("COOKIE_SECURE", "true").lower() == "true",   # set True in production (HTTPS)
         samesite="lax",
     )
 

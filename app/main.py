@@ -29,7 +29,7 @@ app = FastAPI(title="ML SaaS Platform")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[origin for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -38,11 +38,14 @@ app.add_middleware(
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 
-Base.metadata.create_all(bind=engine)
+
 
 # ── Background Scheduler Setup ────────────────────────────────────────────────
+scheduler = None
+
 @app.on_event("startup")
 def start_scheduler():
+    global scheduler
     if os.getenv("VERCEL") or BackgroundScheduler is None:
         print("Serverless/Vercel environment detected: Background Scheduler skipped.")
         return
@@ -65,7 +68,8 @@ def start_scheduler():
 
 @app.on_event("shutdown")
 def shutdown_scheduler():
-    print("Application shutting down.")
+    if scheduler is not None:
+        scheduler.shutdown(wait=False)
 
 # ── Register all routers ──────────────────────────────────────────────────────
 app.include_router(auth.router)
@@ -129,3 +133,7 @@ async def websocket_endpoint(websocket: WebSocket):
         data = await websocket.receive_text()
         #send the message to the client
         await websocket.send_text(f"Message text was: {data}")
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

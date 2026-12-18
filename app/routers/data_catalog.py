@@ -1,3 +1,4 @@
+from app.services.dataset_sql import query_dataset
 from fastapi import APIRouter, Depends, HTTPException, Request, Form, File, UploadFile, status
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -20,10 +21,6 @@ from app.services.visualization_service import calculate_eda_stats, get_plot_dat
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 import json, pandas as pd
-try:
-    import duckdb
-except ImportError:
-    duckdb = None
 
 router = APIRouter()
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "..", "templates"))
@@ -462,7 +459,7 @@ async def websocket_data_catalog(websocket: WebSocket, dataset_id: int, db: Sess
                     df = await run_in_threadpool(load_dataset_as_dataframe, dataset.s3_bucket, dataset.s3_key)
                     # Use 'data' as alias for the dataframe in SQL
                     data = df
-                    results_df = duckdb.query(query).to_df()
+                    results_df = await run_in_threadpool(query_dataset, df, query)
                     results = results_df.astype(object).where(pd.notnull(results_df), None).to_dict(orient="records")
                     await websocket.send_text(json.dumps({"type": "query_results", "data": results}))
                 except Exception as e:

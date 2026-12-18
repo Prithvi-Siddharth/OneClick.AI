@@ -1,13 +1,10 @@
+from app.services.dataset_sql import query_dataset
 from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect, File, UploadFile, Form, HTTPException, status
 from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 import os, json, pandas as pd
-try:
-    import duckdb
-except ImportError:
-    duckdb = None
 from io import BytesIO
 from datetime import datetime
 
@@ -421,7 +418,7 @@ async def websocket_preprocess(websocket: WebSocket, dataset_id: Optional[int] =
                     # DuckDB can query the pandas DataFrame 'df' directly by name
                     # We'll make 'data' available as an alias for the dataframe
                     data = df 
-                    results_df = duckdb.query(query).to_df()
+                    results_df = await run_in_threadpool(query_dataset, df, query)
                     
                     # Convert to list of dicts (handling NaN for JSON)
                     # We use .replace({pd.NA: None}) or similar for better JSON compatibility

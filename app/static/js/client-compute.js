@@ -151,7 +151,8 @@ if (typeof window !== 'undefined') {
             const badge = document.getElementById('client-compute-badge');
             if (!badge) return;
             const dot = badge.querySelector('.compute-dot');
-            badge.querySelector('span:last-child').textContent = msg;
+            const label = badge.querySelector('span:last-child');
+            if (label) label.textContent = msg;
             if (state === 'ready') {
                 badge.style.color = '#34d399';
                 badge.style.borderColor = 'rgba(52, 211, 153, 0.3)';

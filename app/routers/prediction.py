@@ -1,3 +1,5 @@
+from app.services.model_artifacts import load_verified_model
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -6,6 +8,7 @@ import pandas as pd
 from io import BytesIO
 import os
 
+from app.security import get_current_user_id
 from app.db import get_db
 from app.models import Experiment, Dataset
 from app.services.s3_operations import get_s3_client, load_dataset_as_dataframe
@@ -19,8 +22,11 @@ async def predict(model_id: int, request: Request, db: Session = Depends(get_db)
     Accepts JSON data, applies the saved pipeline (preprocessing + model),
     and returns the prediction result.
     """
+    user_id = get_current_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     # 1. Fetch Model Metadata
-    experiment = db.query(Experiment).filter(Experiment.id == model_id).first()
+    experiment = db.query(Experiment).filter(Experiment.id == model_id, Experiment.user_id == int(user_id)).first()
     if not experiment or not experiment.model_artifact_path:
         raise HTTPException(status_code=404, detail="Model not found or not yet trained")
 
@@ -42,9 +48,11 @@ async def predict(model_id: int, request: Request, db: Session = Depends(get_db)
         if not bucket_name:
             raise ValueError("S3_BUCKET_NAME not configured")
             
-        response = s3.get_object(Bucket=bucket_name, Key=experiment.model_artifact_path)
+        response = await run_in_threadpool(s3.get_object, Bucket=bucket_name, Key=experiment.model_artifact_path)
         model_bytes = response['Body'].read()
-        pipeline = joblib.load(BytesIO(model_bytes))
+        pipeline = await run_in_threadpool(load_verified_model, experiment, model_bytes)
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"ERROR: Failed to load model {model_id} from S3: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to load model from storage: {str(e)}")
@@ -53,7 +61,7 @@ async def predict(model_id: int, request: Request, db: Session = Depends(get_db)
     try:
         # The pipeline automatically handles the ColumnTransformer (imputing, scaling, encoding)
         # as long as the input_df has the same column names as the original X_train.
-        predictions = pipeline.predict(input_df)
+        predictions = await run_in_threadpool(pipeline.predict, input_df)
         
         # Convert numpy types to native Python types for JSON response
         result = predictions.tolist()
@@ -95,9 +103,12 @@ async def predict_catalog(model_id: int, dataset_id: int, request: Request, db: 
     Predict using a dataset stored in the Data Catalog.
     Returns a preview of the results (first 50 rows).
     """
+    user_id = get_current_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     # 1. Fetch Model and Dataset
-    experiment = db.query(Experiment).filter(Experiment.id == model_id).first()
-    dataset = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    experiment = db.query(Experiment).filter(Experiment.id == model_id, Experiment.user_id == int(user_id)).first()
+    dataset = db.query(Dataset).filter(Dataset.id == dataset_id, Dataset.user_id == int(user_id)).first()
 
     if not experiment or not experiment.model_artifact_path:
         raise HTTPException(status_code=404, detail="Model not found")
@@ -106,7 +117,7 @@ async def predict_catalog(model_id: int, dataset_id: int, request: Request, db: 
 
     # 2. Load Dataset from S3
     try:
-        df = load_dataset_as_dataframe(dataset.s3_bucket, dataset.s3_key)
+        df = await run_in_threadpool(load_dataset_as_dataframe, dataset.s3_bucket, dataset.s3_key)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load dataset: {str(e)}")
 
@@ -114,8 +125,10 @@ async def predict_catalog(model_id: int, dataset_id: int, request: Request, db: 
     try:
         s3 = get_s3_client()
         bucket_name = os.getenv("S3_BUCKET_NAME")
-        response = s3.get_object(Bucket=bucket_name, Key=experiment.model_artifact_path)
-        pipeline = joblib.load(BytesIO(response['Body'].read()))
+        response = await run_in_threadpool(s3.get_object, Bucket=bucket_name, Key=experiment.model_artifact_path)
+        pipeline = await run_in_threadpool(load_verified_model, experiment, response['Body'].read())
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load model: {str(e)}")
 
@@ -126,7 +139,7 @@ async def predict_catalog(model_id: int, dataset_id: int, request: Request, db: 
         if experiment.target_column in X.columns:
             X = X.drop(columns=[experiment.target_column])
         
-        predictions = pipeline.predict(X)
+        predictions = await run_in_threadpool(pipeline.predict, X)
         
         # 5. Build Result Preview (Limit to first 50)
         df_display = df.head(50).copy()
