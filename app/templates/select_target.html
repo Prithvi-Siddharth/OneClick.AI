@@ -363,7 +363,7 @@
                 const tuneResponse = await fetch('/auto_tune', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ model_name: modelName, target_column: targetColumn })
+                    body: JSON.stringify({ model_name: modelName, target_column: targetColumn, dataset_id: datasetId })
                 });
                 tuneResult = await tuneResponse.json();
                 if (!tuneResponse.ok) {
@@ -379,46 +379,6 @@
             let result = null;
             let usedClientCompute = false;
 
-            if (window.OneClickCompute && window.OneClickCompute.isReady && currentMode !== 'auto_tune') {
-                try {
-                    document.getElementById('loading-title').textContent = '⚡ In-Browser Training...';
-                    document.getElementById('loading-subtitle').textContent = 'Training model directly on your local CPU (zero server load).';
-
-                    const csvRes = await fetch(`/get_dataset_raw_csv/${datasetId}`);
-                    if (csvRes.ok) {
-                        const csvText = await csvRes.text();
-                        
-                        // Execute on Web Worker
-                        result = await window.OneClickCompute.train({
-                            csvData: csvText,
-                            targetColumn: targetColumn,
-                            algorithm: modelName || experimentModelName,
-                            task: modelTask
-                        }, (progress) => {
-                            if (progress.step) {
-                                document.getElementById('loading-subtitle').textContent = progress.step;
-                            }
-                        });
-
-                        // Sync metrics to backend
-                        await fetch('/client_train_complete', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                experiment_id: finalExperimentId,
-                                metrics: result.metrics,
-                                features_used: result.features_used,
-                                model_task: result.model_task
-                            })
-                        });
-
-                        usedClientCompute = true;
-                    }
-                } catch (clientErr) {
-                    console.warn('Client compute warning, falling back to server:', clientErr);
-                }
-            }
-
             // Fallback to server if client compute did not complete
             if (!usedClientCompute) {
                 document.getElementById('loading-title').textContent = 'Training Model...';
@@ -426,7 +386,7 @@
                 const trainResponse = await fetch('/final_train', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ experiment_id: finalExperimentId, target_column: targetColumn })
+                    body: JSON.stringify({ experiment_id: finalExperimentId, target_column: targetColumn, dataset_id: datasetId })
                 });
                 result = await trainResponse.json();
                 if (!trainResponse.ok) {

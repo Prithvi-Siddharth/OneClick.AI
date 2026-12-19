@@ -1,3 +1,5 @@
+from app.services.ml_pipeline import build_pipeline
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, Request, Form, HTTPException, status
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -19,13 +21,11 @@ import pandas as pd
 import numpy as np
 from io import BytesIO
 from app.services.algorithm_info import ALGORITHM_DETAILS
-try:
-    from sklearn.pipeline import Pipeline
-    from sklearn.compose import ColumnTransformer
-    from sklearn.preprocessing import StandardScaler, OneHotEncoder, LabelEncoder
-    from sklearn.impute import SimpleImputer
-except ImportError:
-    pass
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder, LabelEncoder
+from sklearn.impute import SimpleImputer
+
 
 ALGO_MAPPING = {
     "Linear Regression": "LinearRegression",
@@ -241,7 +241,7 @@ async def auto_tune(request: Request, db: Session = Depends(get_db)):
 
     try:
         from app.services.s3_operations import load_dataset_as_dataframe
-        df = load_dataset_as_dataframe(dataset.s3_bucket, dataset.s3_key)
+        df = await run_in_threadpool(load_dataset_as_dataframe, dataset.s3_bucket, dataset.s3_key)
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": f"Failed to load dataset from S3: {str(e)}"})
 
@@ -249,32 +249,33 @@ async def auto_tune(request: Request, db: Session = Depends(get_db)):
         return JSONResponse(status_code=400, content={"error": f"Target column '{target_column}' not found in dataset."})
 
     # 3. Prepare X, y (same logic as /final_train)
-    df = df.dropna()
+    df = df.dropna(subset=[target_column])
     if df.empty:
         return JSONResponse(status_code=400, content={"error": "Dataset is empty after dropping missing values."})
 
     X = df.drop(columns=[target_column])
     y = df[target_column]
-    X = pd.get_dummies(X, drop_first=True)
 
     if model_info["task"] == "classification" and (y.dtype == "object" or y.dtype.name == "category"):
         le = LabelEncoder()
-        y = le.fit_transform(y)
+        y = y.astype(str)
 
     from sklearn.model_selection import train_test_split
     X_train, _, y_train, _ = train_test_split(X, y, test_size=0.2, random_state=42)
 
     # 4. Build GridSearchCV
     scoring = "accuracy" if model_info["task"] == "classification" else "r2"
-    param_grid = get_grid_search_params(model_name)
-    base_model = get_base_model(model_name)
+    grids = get_grid_search_params(model_name)
+    grids = grids if isinstance(grids, list) else [grids]
+    param_grid = [{"model__" + key: value for key, value in grid.items()} for grid in grids]
+    base_model = build_pipeline(get_base_model(model_name))
 
     grid_search = GridSearchCV(
         estimator=base_model,
         param_grid=param_grid,
         cv=3,
         scoring=scoring,
-        n_jobs=-1,
+        n_jobs=1,
         refit=False   # We don't need the fitted model, just best_params_
     )
 
@@ -283,10 +284,11 @@ async def auto_tune(request: Request, db: Session = Depends(get_db)):
     try:
         await loop.run_in_executor(None, lambda: grid_search.fit(X_train, y_train))
     except Exception as e:
+        db.rollback()
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": f"GridSearchCV failed: {str(e)}"})
 
-    best_params = grid_search.best_params_
+    best_params = {key.removeprefix("model__"): value for key, value in grid_search.best_params_.items()}
     best_score = round(grid_search.best_score_, 4)
     print(f"DEBUG: Auto-tune complete. Best params: {best_params}, Best CV score ({scoring}): {best_score}")
 
@@ -373,18 +375,16 @@ def select_target_page(
     })
 
 import numpy as np
-try:
-    from sklearn.model_selection import train_test_split
-    from sklearn.metrics import (
-        r2_score, mean_absolute_error, mean_squared_error,
-        explained_variance_score, median_absolute_error, max_error,
-        accuracy_score, precision_score, f1_score, recall_score,
-        fbeta_score, confusion_matrix, cohen_kappa_score, matthews_corrcoef,
-        roc_auc_score, log_loss, brier_score_loss,
-        silhouette_score, calinski_harabasz_score, davies_bouldin_score,
-    )
-except ImportError:
-    pass
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import (
+    r2_score, mean_absolute_error, mean_squared_error,
+    explained_variance_score, median_absolute_error, max_error,
+    accuracy_score, precision_score, f1_score, recall_score,
+    fbeta_score, confusion_matrix, cohen_kappa_score, matthews_corrcoef,
+    roc_auc_score, log_loss, brier_score_loss,
+    silhouette_score, calinski_harabasz_score, davies_bouldin_score,
+)
+
 from app.services.s3_operations import load_dataset_as_dataframe
 
 @router.post("/final_train")
@@ -435,10 +435,12 @@ async def final_train(request: Request, db: Session = Depends(get_db)):
         print(f"DEBUG: Starting final_train for experiment {experiment_id_raw}, algorithm {experiment.algorithm}, target {target_column}")
 
         # 2. Load data from S3
-        df = load_dataset_as_dataframe(dataset.s3_bucket, dataset.s3_key)
+        df = await run_in_threadpool(load_dataset_as_dataframe, dataset.s3_bucket, dataset.s3_key)
 
+        if not is_clustering and target_column not in df.columns:
+            return JSONResponse(status_code=400, content={"error": "Target column not found"})
         # Basic cleanup
-        df = df.dropna()
+        df = df.dropna(subset=[target_column]) if not is_clustering else df
         if df.empty:
             return JSONResponse(status_code=400, content={"error": "Dataset is empty after dropping missing values."})
 
@@ -452,7 +454,7 @@ async def final_train(request: Request, db: Session = Depends(get_db)):
             y = df[target_column]
             if model_info["task"] == "classification" and (y.dtype == 'object' or y.dtype.name == 'category'):
                 le = LabelEncoder()
-                y = le.fit_transform(y)
+                y = y.astype(str)
 
         # 4. Prepare S3 metadata
         from app.services.s3_operations import get_s3_client
@@ -461,55 +463,32 @@ async def final_train(request: Request, db: Session = Depends(get_db)):
         if not bucket_name:
             return JSONResponse(status_code=500, content={"error": "S3_BUCKET_NAME not configured"})
 
-        timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+        timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S%f")
         model_filename = f"model_{experiment.algorithm}_{timestamp}.joblib"
         model_s3_key = f"{user_id}/models/{model_filename}"
 
-        # 5. Build preprocessing pipeline
-        numeric_features = X.select_dtypes(include=['int64', 'float64']).columns.tolist()
-        categorical_features = X.select_dtypes(include=['object', 'category']).columns.tolist()
-
-        numeric_transformer = Pipeline(steps=[
-            ('imputer', SimpleImputer(strategy='median')),
-            ('scaler', StandardScaler())
-        ])
-        categorical_transformer = Pipeline(steps=[
-            ('imputer', SimpleImputer(strategy='constant', fill_value='missing')),
-            ('onehot', OneHotEncoder(handle_unknown='ignore'))
-        ])
-        preprocessor = ColumnTransformer(
-            transformers=[
-                ('num', numeric_transformer, numeric_features),
-                ('cat', categorical_transformer, categorical_features)
-            ],
-            sparse_threshold=0.0 if is_clustering else 0.3
-        )
-
-        # 6. Build full pipeline
         hyperparams = json.loads(experiment.hyperparameters) if experiment.hyperparameters else {}
-        model_instance = create_model_instance(experiment.algorithm, hyperparams)
-
-        pipeline = Pipeline(steps=[
-            ('preprocessor', preprocessor),
-            ('model', model_instance)
-        ])
+        pipeline = build_pipeline(create_model_instance(experiment.algorithm, hyperparams))
 
         # 7. Train
         if is_clustering:
             X_train, X_test = train_test_split(X, test_size=0.2, random_state=42)
             print(f"DEBUG: Fitting clustering pipeline for {experiment.algorithm}...")
-            pipeline.fit(X_train)
+            await run_in_threadpool(pipeline.fit, X_train)
         else:
             X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
             print(f"DEBUG: Fitting supervised pipeline for {experiment.algorithm}...")
-            pipeline.fit(X_train, y_train)
+            await run_in_threadpool(pipeline.fit, X_train, y_train)
 
         # 8. Save pipeline to S3
         print(f"DEBUG: Saving pipeline to S3...")
         pipeline_buffer = BytesIO()
         joblib.dump(pipeline, pipeline_buffer)
         pipeline_buffer.seek(0)
-        s3.put_object(Bucket=bucket_name, Key=model_s3_key, Body=pipeline_buffer.getvalue())
+        import hashlib
+        artifact = pipeline_buffer.getvalue()
+        await run_in_threadpool(s3.put_object, Bucket=bucket_name, Key=model_s3_key, Body=artifact)
+        experiment.artifact_sha256 = hashlib.sha256(artifact).hexdigest()
 
         experiment.model_artifact_path = model_s3_key
         experiment.name = model_filename
@@ -631,8 +610,8 @@ async def final_train(request: Request, db: Session = Depends(get_db)):
 
             for actual, pred in zip(y_test[:10], predictions[:10]):
                 comparison.append({
-                    "actual": float(actual) if hasattr(actual, "__float__") else actual,
-                    "predicted": float(pred) if hasattr(pred, "__float__") else pred
+                    "actual": actual.item() if hasattr(actual, "item") else actual,
+                    "predicted": pred.item() if hasattr(pred, "item") else pred
                 })
 
         # 10. Save to database
@@ -649,6 +628,7 @@ async def final_train(request: Request, db: Session = Depends(get_db)):
             "model_task": model_info["task"]
         }
     except Exception as e:
+        db.rollback()
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
 
@@ -726,12 +706,19 @@ async def suggest_algorithm_results(request: Request, db: Session = Depends(get_
 
 @router.post("/save_to_catalog")
 async def save_to_catalog(request: Request, db: Session = Depends(get_db)):
+    user_id = get_current_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     data = await request.json()
     experiment_id = data.get("experiment_id")
     custom_name = data.get("custom_name")
 
-    experiment = db.query(Experiment).filter(Experiment.id == experiment_id).first()
+    experiment = db.query(Experiment).filter(Experiment.id == experiment_id, Experiment.user_id == int(user_id)).first()
 
+    if not experiment or not experiment.model_artifact_path:
+        raise HTTPException(status_code=404, detail="Trained model not found")
+    if not isinstance(custom_name, str) or not custom_name.strip() or len(custom_name) > 240:
+        raise HTTPException(status_code=400, detail="Model name must contain 1–240 characters")
     if not custom_name.endswith('.joblib'):
         custom_name += ".joblib"
         
@@ -769,20 +756,4 @@ async def client_train_complete(request: Request, db: Session = Depends(get_db))
     if not user_id:
         return JSONResponse(status_code=401, content={"error": "Not authenticated"})
 
-    data = await request.json()
-    experiment_id = data.get("experiment_id")
-    metrics = data.get("metrics", {})
-    features_used = data.get("features_used", [])
-    model_task = data.get("model_task", "classification")
-
-    experiment = db.query(Experiment).filter(Experiment.id == int(experiment_id), Experiment.user_id == int(user_id)).first()
-    if not experiment:
-        return JSONResponse(status_code=404, content={"error": "Experiment not found"})
-
-    experiment.status = "SUCCESS"
-    experiment.metrics = json.dumps(metrics)
-    experiment.feature_schema = json.dumps(features_used)
-    experiment.model_task = model_task
-    db.commit()
-
-    return {"status": "success", "message": "Experiment synced from in-browser compute"}
+    raise HTTPException(status_code=409, detail="Use server training to persist a prediction pipeline")

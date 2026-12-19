@@ -33,7 +33,7 @@ OneClick.AI is a powerful **no-code Machine Learning platform** designed for dat
 *   **In-Browser Preview**: Instantly view metadata (rows, size, schema) and sample data without downloading files.
 
 ### 📊 Interactive EDA & SQL Panel
-*   **SQL Workbench**: Run DuckDB-powered SQL queries directly against your CSV/S3 data using the `data` alias.
+*   **SQL Workbench**: Run Isolated SQLite queries directly against your CSV/S3 data using the `data` alias.
 *   **Dynamic Visualizations**: Generate Plotly-based histograms, scatter plots, and box plots with a single click.
 *   **Auto-EDA Statistics**: Instant statistical summaries (Mean, Median, Std Dev, Variance) for numerical attributes.
 
@@ -59,7 +59,7 @@ OneClick.AI is a powerful **no-code Machine Learning platform** designed for dat
 *   **Framework**: [FastAPI](https://fastapi.tiangolo.com/) (High-performance, asynchronous REST API)
 *   **Database**: [TiDB](https://en.pingcap.com/tidb/) (Distributed SQL for massive scalability)
 *   **ORM**: [SQLAlchemy](https://www.sqlalchemy.org/)
-*   **Computation**: [Pandas](https://pandas.pydata.org/), [DuckDB](https://duckdb.org/), [NumPy](https://numpy.org/)
+*   **Computation**: [Pandas](https://pandas.pydata.org/), [SQLite](https://sqlite.org/), [NumPy](https://numpy.org/)
 *   **Machine Learning**: [Scikit-learn](https://scikit-learn.org/)
 ### Frontend
 *   **Structure**: HTML5, Semantic UI logic.
@@ -89,11 +89,11 @@ git clone https://github.com/Prithvi-Siddharth/OneClick.AI.git
 cd OneClick.AI
 
 # Create and activate a virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+uv venv --python 3.11
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
 # Install dependencies
-pip install -r requirements.txt
+uv pip install -r requirements.txt
 ```
 
 ### 2. Environment Configuration
@@ -107,7 +107,7 @@ DB_PORT=4000
 DB_USERNAME=your-username
 DB_PASSWORD=your-password
 DB_NAME=OneClickAI
-DB_SSL_CA=backend/certs/tidb-ca.pem
+DB_SSL_CA=certs/tidb-ca.pem
 
 # AWS Infrastructure
 S3_BUCKET_NAME=your-ml-bucket
@@ -117,12 +117,15 @@ AWS_REGION=us-east-1
 
 # Security
 JWT_SECRET_KEY=your-very-long-secret-key
+JWT_ALGORITHM=HS256
+COOKIE_SECURE=false # Local HTTP only; use true with HTTPS
 ```
 
 ### 3. Running the Platform
 
 ```bash
-cd backend
+ # Run from the project root
+python -m app.migrate
 uvicorn app.main:app --reload
 ```
 
@@ -138,7 +141,7 @@ To keep S3 costs low, a background task is available to prune expired temporary 
 
 ```bash
 # Manually trigger cleanup
-cd backend
+ # Run from the project root
 python -m app.services.cleanup_tasks
 ```
 
@@ -148,17 +151,12 @@ python -m app.services.cleanup_tasks
 
 ```text
 OneClick.AI/
-├── backend/
-│   ├── app/
-│   │   ├── routers/       # API Route controllers
-│   │   ├── services/      # Core ML/S3 logic
-│   │   ├── templates/     # UI Templates (Jinja2)
-│   │   ├── static/        # CSS/JS Assets
-│   │   ├── models.py      # Database Schema
-│   │   └── db.py          # Database Config
-│   └── certs/             # SSL Certificates
-├── tests/                 # Automated test suite
-└── requirements.txt       # Project dependencies
+├── app/               # FastAPI routers, services, templates, and static assets
+├── app/migrate.py     # Explicit database initialization and schema upgrades
+├── certs/             # Database TLS certificates
+├── tests/             # Isolated regression suite
+├── requirements.txt
+└── requirements-dev.txt
 ```
 
 ---
@@ -174,3 +172,9 @@ OneClick.AI/
 <div align="center">
   Built with ❤️ for the Machine Learning Community.
 </div>
+
+## Runtime and security
+
+Use Python 3.11 (as in Docker). Run `python -m app.migrate` before each release. For isolated local tests use `DATABASE_URL=sqlite:///test.db`. Existing models require retraining to establish artifact integrity. Uploaded pickle models and browser-only training are disabled. SQL uses SQLite SELECT syntax against `data`, with a five-second execution limit and 1000-row result limit. Deployment enables the existing authenticated prediction API; it does not provision separate infrastructure.
+
+Tests: `uv pip install -r requirements-dev.txt`, then `uv run --no-project python -m pytest`. Tests use SQLite and mocked S3; they never contact production services.

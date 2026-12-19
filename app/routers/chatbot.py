@@ -1,3 +1,4 @@
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -51,7 +52,7 @@ async def chat_proxy(request: Request, db: Session = Depends(get_db)):
         if not query:
             return JSONResponse(status_code=400, content={"error": "No query provided"})
         
-        response = requests.post(EXTERNAL_CHAT_API, json={"query": query}, timeout=30)
+        response = await run_in_threadpool(requests.post, EXTERNAL_CHAT_API, json={"query": query}, timeout=30)
         response.raise_for_status()
         
         return response.json()

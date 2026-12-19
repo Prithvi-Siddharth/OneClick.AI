@@ -52,6 +52,7 @@ class Experiment(Base):
     hyperparameters = Column(String(4096), nullable=True) # JSON as string
     metrics = Column(String(4096), nullable=True) # JSON as string
     status = Column(String(50), default="PENDING")
+    artifact_sha256 = Column(String(64), nullable=True)
     model_artifact_path = Column(String(1024), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     folder_id = Column(Integer, ForeignKey("folders.id"), nullable=True)

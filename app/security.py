@@ -10,7 +10,7 @@ pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
 
 #JWT environment variables
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM")
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", 60))
 
 # -------- Password hashing and verification --------

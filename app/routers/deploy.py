@@ -1,3 +1,6 @@
+from app.services.model_artifacts import load_verified_model
+from app.services.s3_operations import get_s3_client
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
@@ -53,19 +56,27 @@ async def process_deployment(request: Request, db: Session = Depends(get_db)):
     if not model:
         return JSONResponse(status_code=404, content={"error": "Model not found"})
 
+    if not model.model_artifact_path:
+        raise HTTPException(status_code=400, detail="Train the model before enabling predictions")
+    if strategy != "api":
+        raise HTTPException(status_code=400, detail="Only the authenticated prediction API is supported")
     try:
-        # 2. Simulate deployment logic (e.g., updating status/metadata)
-        # In a real app, you might trigger a Docker build or a Kubernetes service here.
+        stored = await run_in_threadpool(get_s3_client().get_object,
+                                         Bucket=os.environ["S3_BUCKET_NAME"], Key=model.model_artifact_path)
+        await run_in_threadpool(load_verified_model, model, stored["Body"].read())
         model.status = "DEPLOYED" 
         db.commit()
 
-        # 3. Return mock deployment details
+        # Return the existing authenticated prediction endpoint
         return JSONResponse(content={
             "status": "success",
-            "message": f"Model '{model.name}' successfully deployed via {strategy.upper()}",
-            "endpoint": f"https://api.oneclick.ai/v1/predict/{model.id}",
+            "message": f"Model '{model.name}' enabled for authenticated API predictions",
+            "endpoint": str(request.base_url).rstrip("/") + f"/v1/predict/{model.id}",
             "deployed_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         })
 
+    except HTTPException:
+        raise
     except Exception as e:
+        db.rollback()
         return JSONResponse(status_code=500, content={"error": str(e)})
